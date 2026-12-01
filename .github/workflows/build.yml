@@ -1,44 +1,319 @@
-name: Build APK
+name: Build Abulix
+
+# Same strategy as the proven Game-Booster workflow:
+#  - optional secrets never fail the build (missing -> warning + safe fallback)
+#  - fixed signing key lives in the repo (app/abulix.jks) so every build is signed the same
+#  - release build first, automatic debug fallback if release fails
+#  - the APK is verified, uploaded as an artifact and published as a GitHub Release
 on:
   push:
+    branches: [main, master]
+    tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tunnel_core_repo:
+        description: 'Tunnel-core repository (the fork that supports CDN-fronting scan specs)'
+        type: string
+        default: 'shirokhorshid/psiphon-tunnel-core'
+      tunnel_core_ref:
+        description: 'Tunnel-core branch/tag/commit'
+        type: string
+        default: 'shirokhorshid'
+
 permissions:
   contents: write
+
 jobs:
-  build:
+  build-aar:
+    name: Build tunnel-core AAR
     runs-on: ubuntu-latest
-    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - name: Checkout tunnel-core
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.tunnel_core_repo || 'shirokhorshid/psiphon-tunnel-core' }}
+          ref: ${{ inputs.tunnel_core_ref || 'shirokhorshid' }}
+          path: psiphon-tunnel-core
+
+      - name: Cache key (tunnel-core commit)
+        id: core
+        run: echo "sha=$(git -C psiphon-tunnel-core rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore AAR cache
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ca.psiphon.aar
+          key: aar-${{ steps.core.outputs.sha }}-v1
+
+      - name: Set up Go
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.3'
+          cache: false
+
+      - name: Install Android NDK 23 and platform 30
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          echo "y" | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;23.1.7779620" "platforms;android-30" >/dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/23.1.7779620" >> $GITHUB_ENV
+
+      - name: Set up JDK 8
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
-      - name: Install Android SDK packages
+          java-version: '8'
+
+      - name: Set up GOPATH workspace
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          SM=$(find "$SDK" -name sdkmanager -type f 2>/dev/null | head -1)
-          yes | "$SM" --licenses > /dev/null 2>&1 || true
-          "$SM" "platforms;android-34" "build-tools;34.0.0" "platform-tools" > /dev/null || true
-          echo "sdk.dir=$SDK" > local.properties
-      - name: Install Gradle 8.7
+          echo "GOPATH=${{ runner.temp }}/gopath" >> $GITHUB_ENV
+          echo "GO111MODULE=off" >> $GITHUB_ENV
+          echo "${{ runner.temp }}/gopath/bin" >> $GITHUB_PATH
+          mkdir -p "${{ runner.temp }}/gopath/src/github.com/Psiphon-Labs"
+          ln -s "$GITHUB_WORKSPACE/psiphon-tunnel-core" \
+            "${{ runner.temp }}/gopath/src/github.com/Psiphon-Labs/psiphon-tunnel-core"
+
+      - name: Install vendored gomobile
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          wget -q https://services.gradle.org/distributions/gradle-8.7-bin.zip -O /tmp/gradle.zip
-          sudo unzip -q /tmp/gradle.zip -d /opt
-          echo "/opt/gradle-8.7/bin" >> "$GITHUB_PATH"
-      - name: Build debug APK
+          mkdir -p "$GOPATH/src/golang.org/x"
+          cp -r psiphon-tunnel-core/MobileLibrary/go-mobile "$GOPATH/src/golang.org/x/mobile"
+          sed -i 's/golang.org\/x\/mobile\/cmd\/gobind@latest/golang.org\/x\/mobile\/cmd\/gobind/' \
+            "$GOPATH/src/golang.org/x/mobile/cmd/gomobile/init.go"
+          go install golang.org/x/mobile/cmd/gomobile
+          go install golang.org/x/mobile/cmd/gobind
+          gomobile init -v
+
+      - name: Build AAR with gomobile bind
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          set -o pipefail
-          gradle assembleDebug --no-daemon --console=plain 2>&1 | tee build.log
-      - name: ERROR SUMMARY
-        if: failure()
-        run: grep -n -B2 -A14 -E "What went wrong|error:|\.java:[0-9]+|AAPT|FAILURE" build.log | head -80
-      - uses: actions/upload-artifact@v4
+          BUILDDATE=$(date --iso-8601=seconds)
+          BUILDREPO=$(cd "$GITHUB_WORKSPACE/psiphon-tunnel-core" && git remote get-url origin)
+          BUILDREV=$(cd "$GITHUB_WORKSPACE/psiphon-tunnel-core" && git rev-parse --short HEAD)
+          LDFLAGS="-checklinkname=0 -s -w"
+          LDFLAGS="$LDFLAGS -X github.com/Psiphon-Labs/psiphon-tunnel-core/psiphon/common/buildinfo.buildDate=$BUILDDATE"
+          LDFLAGS="$LDFLAGS -X github.com/Psiphon-Labs/psiphon-tunnel-core/psiphon/common/buildinfo.buildRepo=$BUILDREPO"
+          LDFLAGS="$LDFLAGS -X github.com/Psiphon-Labs/psiphon-tunnel-core/psiphon/common/buildinfo.buildRev=$BUILDREV"
+          LDFLAGS="$LDFLAGS -X github.com/Psiphon-Labs/psiphon-tunnel-core/psiphon/common/buildinfo.goVersion=$(go version | perl -ne '/go(.*?)\s/ && print $1')"
+          LDFLAGS="$LDFLAGS -X github.com/Psiphon-Labs/psiphon-tunnel-core/psiphon/common/buildinfo.gomobileVersion=vendored"
+          LDFLAGS="$LDFLAGS -extldflags=-Wl,-z,max-page-size=16384,-z,common-page-size=16384"
+          export CGO_LDFLAGS="-Wl,-z,max-page-size=16384,-z,common-page-size=16384"
+          export GOCACHE=/tmp/go-cache
+          gomobile bind -v \
+            -target=android/arm,android/arm64 \
+            -tags="PSIPHON_ENABLE_INPROXY" \
+            -ldflags="$LDFLAGS" \
+            -o psi.aar \
+            github.com/Psiphon-Labs/psiphon-tunnel-core/MobileLibrary/psi
+        working-directory: ${{ runner.temp }}/gopath/src/github.com/Psiphon-Labs/psiphon-tunnel-core/MobileLibrary/Android
+
+      - name: Post-process AAR
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          WORKDIR="${{ runner.temp }}/gopath/src/github.com/Psiphon-Labs/psiphon-tunnel-core/MobileLibrary/Android"
+          cd "$WORKDIR"
+          mkdir -p aar_tmp && cd aar_tmp
+          unzip -o ../psi.aar
+          cp ../PsiphonTunnel/AndroidManifest.xml .
+          mkdir -p res/xml
+          cp ../PsiphonTunnel/ca_psiphon_psiphontunnel_backup_rules.xml res/xml/
+          ANDROID_JAR="$ANDROID_HOME/platforms/android-30/android.jar"
+          mkdir -p compiled_classes
+          javac -source 1.8 -target 1.8 -bootclasspath "$ANDROID_JAR" \
+            -classpath classes.jar -d compiled_classes ../PsiphonTunnel/PsiphonTunnel.java
+          if [ -d compiled_classes ] && [ "$(ls -A compiled_classes)" ]; then
+            cd compiled_classes && jar uf ../classes.jar . && cd ..
+          fi
+          echo "-keep class ca.psiphon.** { *; }" >> proguard.txt
+          echo "-keep class psi.** { *; }" >> proguard.txt
+          rm -f ../ca.psiphon.aar
+          zip -r ../ca.psiphon.aar . -x '*.DS_Store'
+          cd ..
+          rm -rf aar_tmp psi.aar
+          cp ca.psiphon.aar "$GITHUB_WORKSPACE/ca.psiphon.aar"
+
+      - name: Verify AAR
+        run: |
+          test -s ca.psiphon.aar || { echo "::error::ca.psiphon.aar is missing"; exit 1; }
+          unzip -l ca.psiphon.aar | grep -E "classes.jar|jni/arm64-v8a" || true
+
+      - name: Upload AAR artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: Abulix-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
-      - name: Publish release (only when pushing a v* tag)
-        if: startsWith(github.ref, 'refs/tags/v')
+          name: ca-psiphon-aar
+          path: ca.psiphon.aar
+          retention-days: 1
+
+  build-apk:
+    name: Build APK
+    needs: build-aar
+    runs-on: ubuntu-latest
+    container:
+      image: cimg/android:2024.01.1-ndk
+      options: --user root
+    env:
+      GITHUB_RUN_NUMBER_FOR_VERSION: ${{ github.run_number }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download AAR artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ca-psiphon-aar
+          path: app/libs/
+
+      - name: Install system dependencies
+        run: |
+          (apt-get update -qq && apt-get install -y -qq libtinfo5 python3-pip zip unzip) || true
+          chmod +x gradlew
+
+      - name: Prepare NDK 17 (tun2socks)
+        continue-on-error: true
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;17.2.4988734" >/dev/null || true
+          ls $ANDROID_HOME/ndk || true
+
+      # ---- optional: GeoIP database (needs a free MaxMind key). Missing -> warning only.
+      - name: GeoLite2 database (optional)
+        continue-on-error: true
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" app/build/outputs/apk/debug/app-debug.apk --title "Abulix Scanner $GITHUB_REF_NAME" --notes "Debug-signed installable APK" 
+          MAXMIND_LICENSE_KEY: ${{ secrets.MAXMIND_LICENSE_KEY }}
+        run: |
+          if [ -n "$MAXMIND_LICENSE_KEY" ]; then
+            curl -fsSL "https://download.maxmind.com/app/geoip_download?edition_id=GeoLite2-Country&license_key=${MAXMIND_LICENSE_KEY}&suffix=tar.gz" \
+              | tar xz --strip-components=1 --wildcards '*/GeoLite2-Country.mmdb' \
+              && mv GeoLite2-Country.mmdb app/src/main/assets/GeoLite2-Country.mmdb \
+              || echo "::warning::GeoLite2 download failed; continuing without it"
+          else
+            echo "::warning::MAXMIND_LICENSE_KEY not set; building without GeoLite2 (region flags/ GeoIP features reduced)"
+          fi
+
+      # ---- optional: Psiphon server entries. Missing -> empty list (build still succeeds).
+      - name: Server entries (optional)
+        continue-on-error: true
+        env:
+          FETCH_SCRIPT: ${{ secrets.FETCH_SERVER_LIST_SCRIPT }}
+          PSIPHON_REMOTE_SERVER_LIST_SIGNATURE_PUBLIC_KEY: ${{ secrets.PSIPHON_REMOTE_SERVER_LIST_SIGNATURE_PUBLIC_KEY }}
+          PSIPHON_REMOTE_SERVER_LIST_URLS_JSON: ${{ secrets.PSIPHON_REMOTE_SERVER_LIST_URLS_JSON }}
+        run: |
+          : > server_entries.txt
+          if [ -n "$FETCH_SCRIPT" ]; then
+            pip3 install cryptography --quiet || true
+            printenv FETCH_SCRIPT > fetch_server_list.py
+            SERVER_ENTRIES_OUTPUT=server_entries.fetched.txt python3 fetch_server_list.py || true
+            rm -f fetch_server_list.py
+            if [ -s server_entries.fetched.txt ]; then awk '!seen[$0]++' server_entries.fetched.txt > server_entries.txt; fi
+          fi
+          echo "server entries: $(wc -l < server_entries.txt)"
+          if [ ! -s server_entries.txt ]; then
+            echo "::warning::No embedded server entries. The app will build, but it can only reach Psiphon if REMOTE_SERVER_LIST_URLS_JSON + its signature key secrets are set."
+          fi
+
+      - name: Optional private signing key
+        env:
+          KS_BASE64: ${{ secrets.KS_BASE64 }}
+        run: |
+          if [ -n "$KS_BASE64" ]; then echo "$KS_BASE64" | base64 -d > app/abulix.jks && echo "private signing key in use"; else echo "using the signing key committed in the repo"; fi
+
+      - name: Check Psiphon secrets (explains why a build may not connect)
+        env:
+          CH: ${{ secrets.PSIPHON_PROPAGATION_CHANNEL_ID }}
+          SP: ${{ secrets.PSIPHON_SPONSOR_ID }}
+        run: |
+          if [ -z "$CH" ] || [ -z "$SP" ]; then
+            echo "::warning::PSIPHON_PROPAGATION_CHANNEL_ID / PSIPHON_SPONSOR_ID are not set. The APK builds fine (scanner, UI, stats work) but CANNOT connect to Psiphon servers until you add them in Settings > Secrets."
+          fi
+
+      - name: Restore native library cache
+        uses: actions/cache@v4
+        with:
+          path: .native/jndcrash-release.aar
+          key: native-${{ runner.os }}-${{ hashFiles('scripts/build-jndcrash-aar.sh') }}
+
+      - name: Build native library (16 KB aligned jndcrash)
+        continue-on-error: true
+        run: |
+          if [ -s .native/jndcrash-release.aar ]; then echo "restored from cache"; exit 0; fi
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;23.1.7779620" "cmake;3.22.1" >/dev/null
+          ANDROID_NDK_HOME=$ANDROID_HOME/ndk/23.1.7779620 ./scripts/build-jndcrash-aar.sh
+        # if this fails the prebuilt AAR in app/libs is used automatically
+
+      - name: Drop a broken native cache
+        if: always()
+        run: |
+          if [ -f .native/jndcrash-release.aar ] && [ ! -s .native/jndcrash-release.aar ]; then rm -f .native/jndcrash-release.aar; fi
+
+      - name: Build release APK
+        id: rel
+        continue-on-error: true
+        env:
+          PSIPHON_EMBEDDED_SERVER_LIST_FILE: server_entries.txt
+          KS_PASS: ${{ secrets.KS_PASS }}
+          PSIPHON_PROPAGATION_CHANNEL_ID: ${{ secrets.PSIPHON_PROPAGATION_CHANNEL_ID }}
+          PSIPHON_SPONSOR_ID: ${{ secrets.PSIPHON_SPONSOR_ID }}
+          PSIPHON_CLIENT_VERSION: ${{ secrets.PSIPHON_CLIENT_VERSION }}
+          PSIPHON_REMOTE_SERVER_LIST_SIGNATURE_PUBLIC_KEY: ${{ secrets.PSIPHON_REMOTE_SERVER_LIST_SIGNATURE_PUBLIC_KEY }}
+          PSIPHON_SERVER_ENTRY_SIGNATURE_PUBLIC_KEY: ${{ secrets.PSIPHON_SERVER_ENTRY_SIGNATURE_PUBLIC_KEY }}
+          PSIPHON_SERVER_ENTRY_EXCHANGE_OBFUSCATION_KEY: ${{ secrets.PSIPHON_SERVER_ENTRY_EXCHANGE_OBFUSCATION_KEY }}
+          PSIPHON_REMOTE_SERVER_LIST_URLS_JSON: ${{ secrets.PSIPHON_REMOTE_SERVER_LIST_URLS_JSON }}
+          PSIPHON_OBFUSCATED_SERVER_LIST_ROOT_URLS_JSON: ${{ secrets.PSIPHON_OBFUSCATED_SERVER_LIST_ROOT_URLS_JSON }}
+          PSIPHON_FEEDBACK_ENCRYPTION_PUBLIC_KEY: ${{ secrets.PSIPHON_FEEDBACK_ENCRYPTION_PUBLIC_KEY }}
+          PSIPHON_FEEDBACK_UPLOAD_URLS_JSON: ${{ secrets.PSIPHON_FEEDBACK_UPLOAD_URLS_JSON }}
+          PSIPHON_CONDUIT_COMPARTMENT_ID: ${{ secrets.PSIPHON_CONDUIT_COMPARTMENT_ID }}
+        run: |
+          export APP_VERSION_NAME="$(date -u +%Y.%m.%d)"
+          export APP_VERSION_RUN="${{ github.run_number }}"
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Build debug APK (fallback if release failed)
+        if: steps.rel.outcome != 'success'
+        env:
+          PSIPHON_EMBEDDED_SERVER_LIST_FILE: server_entries.txt
+          KS_PASS: ${{ secrets.KS_PASS }}
+          PSIPHON_PROPAGATION_CHANNEL_ID: ${{ secrets.PSIPHON_PROPAGATION_CHANNEL_ID }}
+          PSIPHON_SPONSOR_ID: ${{ secrets.PSIPHON_SPONSOR_ID }}
+          PSIPHON_REMOTE_SERVER_LIST_SIGNATURE_PUBLIC_KEY: ${{ secrets.PSIPHON_REMOTE_SERVER_LIST_SIGNATURE_PUBLIC_KEY }}
+          PSIPHON_SERVER_ENTRY_SIGNATURE_PUBLIC_KEY: ${{ secrets.PSIPHON_SERVER_ENTRY_SIGNATURE_PUBLIC_KEY }}
+          PSIPHON_SERVER_ENTRY_EXCHANGE_OBFUSCATION_KEY: ${{ secrets.PSIPHON_SERVER_ENTRY_EXCHANGE_OBFUSCATION_KEY }}
+          PSIPHON_REMOTE_SERVER_LIST_URLS_JSON: ${{ secrets.PSIPHON_REMOTE_SERVER_LIST_URLS_JSON }}
+          PSIPHON_OBFUSCATED_SERVER_LIST_ROOT_URLS_JSON: ${{ secrets.PSIPHON_OBFUSCATED_SERVER_LIST_ROOT_URLS_JSON }}
+          PSIPHON_CONDUIT_COMPARTMENT_ID: ${{ secrets.PSIPHON_CONDUIT_COMPARTMENT_ID }}
+        run: |
+          export APP_VERSION_NAME="$(date -u +%Y.%m.%d)"
+          export APP_VERSION_RUN="${{ github.run_number }}"
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Collect APK
+        run: |
+          mkdir -p dist
+          APK=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -1 || true)
+          if [ -z "$APK" ]; then APK=$(ls app/build/outputs/apk/debug/*.apk | head -1); fi
+          cp "$APK" dist/Abulix.apk
+          echo "---- native libs in the APK ----"
+          unzip -l dist/Abulix.apk | grep -E "lib/(arm64-v8a|armeabi-v7a)/" || true
+          unzip -l dist/Abulix.apk | grep -q "classes.dex" || { echo "::error::classes.dex missing"; exit 1; }
+          unzip -l dist/Abulix.apk | grep -q "lib/arm64-v8a/" || { echo "::error::no arm64 native libs in the APK"; exit 1; }
+          ls -la dist
+          sha256sum dist/Abulix.apk
+
+      - name: Clean up secrets
+        if: always()
+        run: rm -f server_entries.txt server_entries.fetched.txt fetch_server_list.py
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Abulix-apk
+          path: dist/Abulix.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('build-{0}', github.run_number) }}
+          name: Abulix ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('build {0}', github.run_number) }}
+          files: dist/Abulix.apk
