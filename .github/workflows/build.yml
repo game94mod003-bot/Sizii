@@ -265,10 +265,11 @@ jobs:
           PSIPHON_FEEDBACK_ENCRYPTION_PUBLIC_KEY: ${{ secrets.PSIPHON_FEEDBACK_ENCRYPTION_PUBLIC_KEY }}
           PSIPHON_FEEDBACK_UPLOAD_URLS_JSON: ${{ secrets.PSIPHON_FEEDBACK_UPLOAD_URLS_JSON }}
           PSIPHON_CONDUIT_COMPARTMENT_ID: ${{ secrets.PSIPHON_CONDUIT_COMPARTMENT_ID }}
+        shell: bash
         run: |
           export APP_VERSION_NAME="$(date -u +%Y.%m.%d)"
           export APP_VERSION_RUN="${{ github.run_number }}"
-          ./gradlew assembleRelease --no-daemon --stacktrace
+          ./gradlew assembleRelease --no-daemon --console=plain 2>&1 | tee release.log; exit ${PIPESTATUS[0]}
 
       - name: Build debug APK (fallback if release failed)
         if: steps.rel.outcome != 'success'
@@ -283,10 +284,22 @@ jobs:
           PSIPHON_REMOTE_SERVER_LIST_URLS_JSON: ${{ secrets.PSIPHON_REMOTE_SERVER_LIST_URLS_JSON }}
           PSIPHON_OBFUSCATED_SERVER_LIST_ROOT_URLS_JSON: ${{ secrets.PSIPHON_OBFUSCATED_SERVER_LIST_ROOT_URLS_JSON }}
           PSIPHON_CONDUIT_COMPARTMENT_ID: ${{ secrets.PSIPHON_CONDUIT_COMPARTMENT_ID }}
+        shell: bash
         run: |
           export APP_VERSION_NAME="$(date -u +%Y.%m.%d)"
           export APP_VERSION_RUN="${{ github.run_number }}"
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          ./gradlew assembleDebug --no-daemon --console=plain 2>&1 | tee debug.log; exit ${PIPESTATUS[0]}
+
+      - name: ERROR SUMMARY (copy this if the build failed)
+        if: always()
+        shell: bash
+        run: |
+          for f in release.log debug.log; do
+            [ -f "$f" ] || continue
+            echo "=============== $f ==============="
+            grep -n -E "error:|What went wrong|Execution failed|FAILED|Could not|NDK|Caused by" "$f" | head -40
+            grep -n -A8 "What went wrong" "$f" | head -40
+          done
 
       - name: Collect APK
         run: |
