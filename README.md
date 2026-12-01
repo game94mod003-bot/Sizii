@@ -16,3 +16,8 @@ PSIPHON_SPONSOR_ID, and either FETCH_SERVER_LIST_SCRIPT or PSIPHON_REMOTE_SERVER
 + PSIPHON_REMOTE_SERVER_LIST_SIGNATURE_PUBLIC_KEY (+ PSIPHON_SERVER_ENTRY_SIGNATURE_PUBLIC_KEY,
 PSIPHON_SERVER_ENTRY_EXCHANGE_OBFUSCATION_KEY). These are issued by Psiphon / the Shir-o-Khorshid team.
 Optional: MAXMIND_LICENSE_KEY, KS_BASE64 + KS_PASS (own signing key).
+
+## Credentials inside the app
+If the build has no Psiphon secrets, open the app and tap the orb: a screen lets you paste the values as JSON
+(PropagationChannelId, SponsorId, RemoteServerListSignaturePublicKey, RemoteServerListURLs, ServerEntrySignaturePublicKey,
+ExchangeObfuscationKey, EmbeddedServerEntries). No rebuild needed.

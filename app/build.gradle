@@ -126,7 +126,7 @@ public class EmbeddedValues
 {
     public static final String CLIENT_VERSION = "${clientVersion}";
 
-    public static final String[] EMBEDDED_SERVER_LIST = {${serverListEntries}};
+    public static String[] EMBEDDED_SERVER_LIST = {${serverListEntries}};
 
     public static final boolean IGNORE_NON_EMBEDDED_SERVER_ENTRIES = false;
 
@@ -141,17 +141,17 @@ public class EmbeddedValues
     public static final String FEEDBACK_ENCRYPTION_PUBLIC_KEY = "${feedbackKey}";
     public static final String FEEDBACK_DIAGNOSTIC_INFO_UPLOAD_URLS_JSON = "${escapeJava(feedbackUrls)}";
 
-    public static final String PROPAGATION_CHANNEL_ID = "${propagationChannelId}";
+    public static String PROPAGATION_CHANNEL_ID = "${propagationChannelId}";
 
-    public static final String REMOTE_SERVER_LIST_URLS_JSON = "${escapeJava(remoteListUrls)}";
-    public static final String REMOTE_SERVER_LIST_SIGNATURE_PUBLIC_KEY = "${remoteListSigKey}";
-    public static final String OBFUSCATED_SERVER_LIST_ROOT_URLS_JSON = "${escapeJava(obfuscatedUrls)}";
+    public static String REMOTE_SERVER_LIST_URLS_JSON = "${escapeJava(remoteListUrls)}";
+    public static String REMOTE_SERVER_LIST_SIGNATURE_PUBLIC_KEY = "${remoteListSigKey}";
+    public static String OBFUSCATED_SERVER_LIST_ROOT_URLS_JSON = "${escapeJava(obfuscatedUrls)}";
 
     public static final String UPGRADE_URLS_JSON = "[]";
     public static final String UPGRADE_SIGNATURE_PUBLIC_KEY = "";
 
-    public static final String SERVER_ENTRY_SIGNATURE_PUBLIC_KEY = "${serverEntrySigKey}";
-    public static final String SERVER_ENTRY_EXCHANGE_OBFUSCATION_KEY = "${serverEntryObfKey}";
+    public static String SERVER_ENTRY_SIGNATURE_PUBLIC_KEY = "${serverEntrySigKey}";
+    public static String SERVER_ENTRY_EXCHANGE_OBFUSCATION_KEY = "${serverEntryObfKey}";
 
     public static final String ADDITIONAL_PARAMETERS = "";
 
@@ -173,6 +173,7 @@ public class EmbeddedValues
 
     public static void initialize(Context context)
     {
+        com.abulix.creds.Creds.apply(context);
         AppPreferences mpPreferences = new AppPreferences(context);
         String prefFileName = context.getPackageName() + "_preferences";
 

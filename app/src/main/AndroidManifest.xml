@@ -142,6 +142,10 @@
             </intent-filter>
         </activity-alias>
         <activity
+            android:name="com.abulix.creds.CredsActivity"
+            android:theme="@style/Theme.Psiphon.NoActionBar"
+            android:exported="false" />
+        <activity
             android:name="com.abulix.scan.ScannerActivity"
             android:theme="@style/Theme.Psiphon.NoActionBar"
             android:exported="false"

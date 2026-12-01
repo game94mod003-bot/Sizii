@@ -80,6 +80,10 @@ public final class HomeFx {
         orb = new OrbView(a);
         orb.setCenterText("قطع", "برای اتصال بزن");
         orb.setOnClickListener(v -> {
+            if (!com.abulix.creds.Creds.missing(act).isEmpty()) {
+                act.startActivity(new Intent(act, com.abulix.creds.CredsActivity.class));
+                return;
+            }
             View toggle = act.findViewById(R.id.toggleButton);
             if (toggle != null && toggle.isEnabled()) toggle.performClick();
         });
@@ -259,6 +263,11 @@ public final class HomeFx {
     public void onResume() {
         aurora.start();
         refreshScanSub();
+        if (!connected && !running && !com.abulix.creds.Creds.missing(act).isEmpty()) {
+            statusTv.setText("⚠ اطلاعات اتصال سایفون وارد نشده؛ لمس کن تا وارد کنی");
+            statusTv.setTextColor(Fx.AMBER);
+            statusTv.setOnClickListener(v -> act.startActivity(new Intent(act, com.abulix.creds.CredsActivity.class)));
+        }
         h.removeCallbacks(usageTick);
         h.post(usageTick);
     }

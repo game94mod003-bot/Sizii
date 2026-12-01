@@ -164,6 +164,23 @@ public class OrbView extends View {
         }
         p.setAlpha(255);
 
+        // 3b) data streams: dots flowing in (download) and out (upload)
+        if (state == ON) {
+            p.setStyle(Paint.Style.FILL);
+            int n = 6 + (int) (14 * Math.max(down, up));
+            for (int i = 0; i < n; i++) {
+                boolean in = i % 2 == 0;
+                float f = (t * (in ? 2f : 2.6f) + i * 0.137f) % 1f;
+                float ang = tau * ((i * 0.618f) % 1f);
+                float rad = in ? r * (2.3f - 1.3f * f) : r * (1.0f + 1.3f * f);
+                p.setColor(in ? Fx.CYAN : Fx.PINK);
+                p.setAlpha((int) (200 * (in ? f : 1f - f)));
+                c.drawCircle(cx + (float) Math.cos(ang) * rad, cy + (float) Math.sin(ang) * rad,
+                        Fx.dp(getContext(), 2.2f), p);
+            }
+            p.setAlpha(255);
+        }
+
         // 4) orbiting satellites
         p.setStyle(Paint.Style.FILL);
         int sats = state == OFF ? 2 : 5;
@@ -210,6 +227,6 @@ public class OrbView extends View {
 
     @Override protected void onMeasure(int wSpec, int hSpec) {
         int w = MeasureSpec.getSize(wSpec);
-        setMeasuredDimension(w, Math.min(w, Fx.dpi(getContext(), 330)));
+        setMeasuredDimension(w, Math.min(w, Fx.dpi(getContext(), 270)));
     }
 }

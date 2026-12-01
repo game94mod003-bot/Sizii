@@ -240,6 +240,13 @@ public class MainActivity extends LocalizedActivities.AppCompatActivity {
         // max is 3.
         viewPager.setOffscreenPageLimit(3);
         viewPager.setAdapter(pageAdapter);
+        viewPager.setPageTransformer(false, (page, pos) -> {
+            float a = Math.abs(pos);
+            page.setAlpha(1f - Math.min(1f, a) * 0.6f);
+            page.setScaleX(1f - Math.min(1f, a) * 0.06f);
+            page.setScaleY(1f - Math.min(1f, a) * 0.06f);
+            page.setTranslationX(-pos * page.getWidth() * 0.12f);
+        });
         viewPager.addOnPageChangeListener(new TabLayout.TabLayoutOnPageChangeListener(tabLayout));
         tabLayout.addOnTabSelectedListener(new TabLayout.OnTabSelectedListener() {
             @Override
@@ -928,6 +935,12 @@ public class MainActivity extends LocalizedActivities.AppCompatActivity {
     public void startTunnel() {
         // Don't start if custom proxy settings is selected and values are invalid
         if (!viewModel.validateCustomProxySettings()) {
+            return;
+        }
+        // Abulix: the core cannot start without Psiphon credentials - explain instead of looping
+        if (!com.abulix.creds.Creds.missing(this).isEmpty()) {
+            android.widget.Toast.makeText(this, "اطلاعات اتصال سایفون کامل نیست؛ اول آن‌ها را وارد کن", android.widget.Toast.LENGTH_LONG).show();
+            startActivity(new Intent(this, com.abulix.creds.CredsActivity.class));
             return;
         }
         super.startTunnel();
